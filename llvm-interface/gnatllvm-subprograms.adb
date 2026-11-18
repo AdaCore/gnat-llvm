@@ -48,6 +48,7 @@ with GNATLLVM.GLType;            use GNATLLVM.GLType;
 with GNATLLVM.Helper;            use GNATLLVM.Helper;
 with GNATLLVM.Records;           use GNATLLVM.Records;
 with GNATLLVM.Records.Field_Ref; use GNATLLVM.Records.Field_Ref;
+with GNATLLVM.RISCV_ABI;         use GNATLLVM.RISCV_ABI;
 with GNATLLVM.Types;             use GNATLLVM.Types;
 with GNATLLVM.Types.Create;      use GNATLLVM.Types.Create;
 with GNATLLVM.Utils;             use GNATLLVM.Utils;
@@ -229,6 +230,15 @@ package body GNATLLVM.Subprograms is
       No_Element => No_GL_Value,
       Hash       => Hash,
       Equal      => "=");
+
+   package RISCV_Parameters is new Simple_HTable
+     (Header_Num => Header_Num,
+      Key        => Formal_Kind_Id,
+      Element    => Record_Passing,
+      No_Element => No_Record_Passing,
+      Hash       => Hash,
+      Equal      => "=");
+   --  Classifications made while constructing the LLVM signature
 
    function Get_Activation_Record_Ptr
      (V : GL_Value; E : E_Component_Id) return GL_Value
@@ -758,18 +768,22 @@ package body GNATLLVM.Subprograms is
         (Is_Type (E) and then not Foreign)
         or else (not Has_S_Link and then Force_Activation_Record_Parameter
                    and then not Foreign);
+      RISCV_C         : constant Boolean     := RISCV_ABI.Applies (E);
+      Regs            : Register_Budget      := Argument_Registers;
       Ret_Typ         : MD_Type               :=
         (if    RK in None | Return_By_Parameter then Void_Ty
          elsif RK = RK_By_Reference then Create_Access_Type_To (Return_GT)
          else  Type_Of (Return_GT));
       In_Args_Count   : constant Nat         :=
-        Number_In_Params (E) + (if Adds_S_Link then 1 else 0) +
-          (if RK = Return_By_Parameter then 1 else 0);
+        Number_In_Params (E) * (if RISCV_C then 2 else 1)
+          + (if Adds_S_Link then 1 else 0)
+          + (if RK = Return_By_Parameter then 1 else 0);
       Out_Args_Count  : constant Nat         :=
         Number_Out_Params (E) +
           (if LRK = Struct_Out_Subprog then 1 else 0);
       Param_Ent       : Opt_Formal_Kind_Id   := First_Formal_With_Extras (E);
       J               : Nat                  := 1;
+      Last_In_Arg     : Nat;
       Result_Typ      : MD_Type              := Ret_Typ;
       In_Arg_Types    : MD_Type_Array (1 .. In_Args_Count);
       In_Arg_Names    : Name_Id_Array (1 .. In_Args_Count);
@@ -777,14 +791,16 @@ package body GNATLLVM.Subprograms is
       Out_Arg_Names   : Name_Id_Array (1 .. Out_Args_Count);
 
    begin
-      --  If the return type has dynamic size, we need to add a parameter
-      --  to which we pass the address for the return to be placed in.
+      --  If the return type has dynamic size, we need to add a parameter to
+      --  which we pass the address for the return to be placed in. The pointer
+      --  occupies one register slot.
 
       if RK = Return_By_Parameter then
          In_Arg_Types (1) := Create_Access_Type_To (Return_GT);
          In_Arg_Names (1) := Name_Find ("_return");
          Ret_Typ          := Void_Ty;
          J                := 2;
+         Regs.GPRs        := Regs.GPRs - 1;
       end if;
 
       --  Back-annotate the return mechanism
@@ -824,12 +840,33 @@ package body GNATLLVM.Subprograms is
                               (if PK_By_Ref then By_Reference else By_Copy));
             end if;
 
-            --  If this is an input or reference, set the type for the
-            --  param. For foreign convention, we pass small record (less
-            --  than a word) as an integer to avoid issues with the x86-64
-            --  ABI.
+            --  If this is a by-value record and we're targeting RISC-V, defer
+            --  to our implementation of the RISC-V ABI for how to pass the
+            --  record.
 
-            if PK_Is_In_Or_Ref (PK) then
+            if RISCV_C and then PK in In_Value | In_Value_By_Int
+              and then Is_Record_Type (GT) and then not Is_Nonnative_Type (GT)
+            then
+               declare
+                  Passing : constant Record_Passing :=
+                    Classify_Record (GT, Regs);
+               begin
+                  RISCV_Parameters.Set (Param_Ent, Passing);
+
+                  for K in 1 .. Passing.Count loop
+                     In_Arg_Types (J) := Passing.Slots (K).MD;
+                     In_Arg_Names (J) :=
+                       (if K = 1 then Get_Ext_Name (Param_Ent)
+                        else Get_Ext_Name (Param_Ent, ".part2"));
+                     J := J + 1;
+                  end loop;
+               end;
+
+            --  Otherwise, if this is an input or reference, set the type for
+            --  the param. For foreign convention, we pass small record (less
+            --  than a word) as an integer to avoid issues with the x86-64 ABI.
+
+            elsif PK_Is_In_Or_Ref (PK) then
                In_Arg_Types (J) :=
                  (if    PK = Foreign_By_Ref then  Pointer_Type (Type_Of (GT))
                   elsif PK = Foreign_By_Component_Ref
@@ -838,6 +875,11 @@ package body GNATLLVM.Subprograms is
                   elsif PK_By_Ref then Create_Access_Type_To (GT)
                   else  Type_Of (GT));
                In_Arg_Names (J) := Get_Ext_Name (Param_Ent);
+
+               if RISCV_C then
+                  Consume_Registers (Regs, In_Arg_Types (J));
+               end if;
+
                J := J + 1;
             end if;
          end;
@@ -850,7 +892,10 @@ package body GNATLLVM.Subprograms is
       if Adds_S_Link then
          In_Arg_Types (J) := Void_Ptr_MD;
          In_Arg_Names (J) := Name_Find ("_chain");
+         J := J + 1;
       end if;
+
+      Last_In_Arg := J - 1;
 
       --  Now deal with the result type. We've already set if it it's
       --  simply the return type.
@@ -886,7 +931,8 @@ package body GNATLLVM.Subprograms is
                                  Field_Names => Out_Arg_Names);
       end case;
 
-      return Fn_Ty (In_Arg_Types, Result_Typ, In_Arg_Names);
+      return Fn_Ty (In_Arg_Types (1 .. Last_In_Arg), Result_Typ,
+                    In_Arg_Names (1 .. Last_In_Arg));
    end Create_Subprogram_Type_Internal;
 
    -----------------------------------
@@ -1185,11 +1231,13 @@ package body GNATLLVM.Subprograms is
          declare
             type String_Access is access constant String;
 
-            PK     : constant Param_Kind      := Get_Param_Kind    (Param);
-            GT     : constant GL_Type         := Get_Param_GL_Type (Param);
-            R      : constant GL_Relationship := Relationship_For_PK (PK, GT);
-            V      : constant GL_Value        :=
-              (if    PK = Foreign_By_Component_Ref
+            PK      : constant Param_Kind      := Get_Param_Kind    (Param);
+            GT      : constant GL_Type         := Get_Param_GL_Type (Param);
+            R       : constant GL_Relationship := Relationship_For_PK (PK, GT);
+            Passing : constant Record_Passing  := RISCV_Parameters.Get (Param);
+            V       : constant GL_Value        :=
+              (if    Passing.Kind /= Unchanged then No_GL_Value
+               elsif PK = Foreign_By_Component_Ref
                then  Get_Param (Func, Param_Num, Full_Component_GL_Type (GT),
                                 No_MD_Type, R)
                elsif PK = In_Value_By_Int
@@ -1198,10 +1246,10 @@ package body GNATLLVM.Subprograms is
                elsif PK_Is_In_Or_Ref (PK)
                then  Get_Param (Func, Param_Num, GT, No_MD_Type, R)
                else  No_GL_Value);
-            P_Name : aliased constant String  := Get_Name (Param);
-            A_Name : aliased constant String  := Get_Name (Param, ".out");
-            P_Num  : Nat                      := Param_Num + 1;
-            Name   : String_Access            := P_Name'Access;
+            P_Name  : aliased constant String  := Get_Name (Param);
+            A_Name  : aliased constant String  := Get_Name (Param, ".out");
+            P_Num   : Nat                      := Param_Num + 1;
+            Name    : String_Access            := P_Name'Access;
 
          begin
             Set_Debug_Pos_At_Node (Param);
@@ -1212,13 +1260,39 @@ package body GNATLLVM.Subprograms is
                C_Set_Entity (V, Param);
             end if;
 
-            --  If this is an out parameter, we have to make a variable for
-            --  it, possibly initialized to our parameter value if this is
-            --  also an in parameter. Otherwise, we can use the parameter
-            --  unchanged. If we make a variable for it, indicate that the
-            --  variable is no longer a parameter.
+            --  If this is a record and the ABI has requirements on how to pass
+            --  it, restore the original value from the function arguments.
 
-            if PK_Is_Out (PK) then
+            if Passing.Kind /= Unchanged then
+               declare
+                  Values : GL_Value_Array (1 .. Passing.Count);
+               begin
+                  for J in Values'Range loop
+                     Values (J) :=
+                       Get_Param (Func, Param_Num + J - 1, GT,
+                                  Passing.Slots (J).MD,
+                                  (if Passing.Kind = Indirect then Reference
+                                   else Unknown));
+                     Set_Value_Name (Values (J),
+                                     (if J = 1 then P_Name
+                                      else P_Name & ".part2"));
+                  end loop;
+
+                  LLVM_Param := Unpack_Record (GT, Passing, Values,
+                                               P_Name & ".local");
+
+                  if Passing.Kind = Ignored then
+                     P_Num := 0;
+                  end if;
+               end;
+
+            --  Otherwise, if this is an out parameter, we have to make a
+            --  variable for it, possibly initialized to our parameter value if
+            --  this is also an in parameter. Otherwise, we can use the
+            --  parameter unchanged. If we make a variable for it, indicate
+            --  that the variable is no longer a parameter.
+
+            elsif PK_Is_Out (PK) then
                P_Num      := 0;
                LLVM_Param := Allocate_For_Type
                  (GT,
@@ -1360,7 +1434,9 @@ package body GNATLLVM.Subprograms is
             Set_Value (Param, LLVM_Param);
             Next_Formal_With_Extras (Param);
 
-            if PK_Is_In_Or_Ref (PK) then
+            if Passing.Kind /= Unchanged then
+               Param_Num := Param_Num + Passing.Count;
+            elsif PK_Is_In_Or_Ref (PK) then
                Param_Num := Param_Num + 1;
             end if;
          end;
@@ -2257,8 +2333,9 @@ package body GNATLLVM.Subprograms is
         or else (not Has_S_Link and then Force_Activation_Record_Parameter
                  and then not Foreign);
       Arg_Count        : constant Nat          :=
-        Orig_Arg_Count + (if This_Adds_S_Link then 1 else 0) +
-          (if RK = Return_By_Parameter then 1 else 0);
+        (if RISCV_ABI.Applies (Subp_Typ) then Parameter_Count (Fn_Typ)
+         else Orig_Arg_Count + (if This_Adds_S_Link then 1 else 0)
+           + (if RK = Return_By_Parameter then 1 else 0));
       Args             : GL_Value_Array (1 .. Arg_Count);
       WBs              : WB_Array       (1 .. Arg_Count) :=
         (others => (No_GL_Value, No_GL_Value, Empty, null, No_BRD,
@@ -2481,6 +2558,8 @@ package body GNATLLVM.Subprograms is
             GT   : constant GL_Type         := Get_Param_GL_Type (Param);
             PK   : constant Param_Kind      := Get_Param_Kind    (Param);
             R    : constant GL_Relationship := Relationship_For_PK (PK, GT);
+            Passing : constant Record_Passing :=
+              RISCV_Parameters.Get (Param);
             F    : Opt_Record_Field_Kind_Id := Empty;
             Idxs : Access_GL_Value_Array    := null;
             LHS  : GL_Value                 := No_GL_Value;
@@ -2496,7 +2575,18 @@ package body GNATLLVM.Subprograms is
                Clear_LValue_List;
             end if;
 
-            if PK_Is_In_Or_Ref (PK) then
+            if Passing.Kind /= Unchanged then
+               declare
+                  Values : constant GL_Value_Array :=
+                    Pack_Record (Emit_Conversion (Actual, GT), Passing,
+                                 Actual);
+               begin
+                  if Passing.Count > 0 then
+                     Args (In_Idx .. In_Idx + Passing.Count - 1) := Values;
+                  end if;
+                  In_Idx := In_Idx + Passing.Count;
+               end;
+            elsif PK_Is_In_Or_Ref (PK) then
 
                --  If the param isn't passed by reference, convert the
                --  value to the parameter's type. If it is, convert the
@@ -2984,6 +3074,8 @@ package body GNATLLVM.Subprograms is
             declare
                PK : constant Param_Kind := Get_Param_Kind    (Formal);
                GT : constant GL_Type    := Get_Param_GL_Type (Formal);
+               Passing : constant Record_Passing :=
+                 RISCV_Parameters.Get (Formal);
                DT : constant GL_Type    :=
                  (if   Is_Access_Type (GT) then Full_Designated_GL_Type (GT)
                   else No_GL_Type);
@@ -3063,7 +3155,9 @@ package body GNATLLVM.Subprograms is
                   end if;
                end if;
 
-               if PK_Is_In_Or_Ref (PK) then
+               if Passing.Kind /= Unchanged then
+                  Param_Num := Param_Num + Natural (Passing.Count);
+               elsif PK_Is_In_Or_Ref (PK) then
                   Param_Num := Param_Num + 1;
                end if;
 

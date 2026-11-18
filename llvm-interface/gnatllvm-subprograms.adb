@@ -622,6 +622,17 @@ package body GNATLLVM.Subprograms is
       elsif Is_By_Reference_Type (TE) then
          return Return_By_Parameter;
 
+      --  If we're returning a record on RISC-V, do whatever the ABI dictates
+
+      elsif RISCV_ABI.Applies (E) and then Is_Record_Type (GT)
+        and then not Is_Nonnative_Type (GT)
+      then
+         case RISCV_ABI.Record_Result (E).Kind is
+            when Ignored  => return None;
+            when Indirect => return Return_By_Parameter;
+            when others   => return Value_Return;
+         end case;
+
       --  If this is not an unconstrained array, but is either of dynamic
       --  size or a Convention Ada subprogram with a large return, we
       --  return the value via an extra parameter. If it's extremely large,
@@ -759,38 +770,51 @@ package body GNATLLVM.Subprograms is
    function Create_Subprogram_Type_Internal
      (E : Subprogram_Type_Or_Kind_Id) return MD_Type
    is
-      Return_GT       : constant GL_Type     := Full_GL_Type    (E);
-      RK              : constant Return_Kind := Get_Return_Kind (E);
-      LRK             : constant L_Ret_Kind  := Get_L_Ret_Kind  (E);
-      Has_S_Link      : constant Boolean     := Has_Activation_Record (E);
-      Foreign         : constant Boolean     := Has_Foreign_Convention (E);
-      Adds_S_Link     : constant Boolean     :=
+      Return_GT       : constant GL_Type        := Full_GL_Type    (E);
+      RK              : constant Return_Kind    := Get_Return_Kind (E);
+      LRK             : constant L_Ret_Kind     := Get_L_Ret_Kind  (E);
+      Has_S_Link      : constant Boolean        := Has_Activation_Record (E);
+      Foreign         : constant Boolean        := Has_Foreign_Convention (E);
+      Adds_S_Link     : constant Boolean        :=
         (Is_Type (E) and then not Foreign)
         or else (not Has_S_Link and then Force_Activation_Record_Parameter
                    and then not Foreign);
-      RISCV_C         : constant Boolean     := RISCV_ABI.Applies (E);
-      Regs            : Register_Budget      := Argument_Registers;
-      Ret_Typ         : MD_Type               :=
+      RISCV_C         : constant Boolean        := RISCV_ABI.Applies (E);
+      Regs            : Register_Budget         := Argument_Registers;
+      Ret_Passing     : constant Record_Passing :=
+        (if RK = Value_Return then RISCV_ABI.Record_Result (E)
+         else No_Record_Passing);
+      Ret_Typ         : MD_Type                 :=
         (if    RK in None | Return_By_Parameter then Void_Ty
          elsif RK = RK_By_Reference then Create_Access_Type_To (Return_GT)
+         elsif Ret_Passing.Kind /= Unchanged
+         then  Coerced_Return_Type (Ret_Passing)
          else  Type_Of (Return_GT));
-      In_Args_Count   : constant Nat         :=
+      In_Args_Count   : constant Nat            :=
         Number_In_Params (E) * (if RISCV_C then 2 else 1)
           + (if Adds_S_Link then 1 else 0)
           + (if RK = Return_By_Parameter then 1 else 0);
-      Out_Args_Count  : constant Nat         :=
+      Out_Args_Count  : constant Nat            :=
         Number_Out_Params (E) +
           (if LRK = Struct_Out_Subprog then 1 else 0);
-      Param_Ent       : Opt_Formal_Kind_Id   := First_Formal_With_Extras (E);
-      J               : Nat                  := 1;
+      Param_Ent       : Opt_Formal_Kind_Id      :=
+        First_Formal_With_Extras (E);
+      J               : Nat                     := 1;
       Last_In_Arg     : Nat;
-      Result_Typ      : MD_Type              := Ret_Typ;
+      Result_Typ      : MD_Type                 := Ret_Typ;
       In_Arg_Types    : MD_Type_Array (1 .. In_Args_Count);
       In_Arg_Names    : Name_Id_Array (1 .. In_Args_Count);
       Out_Arg_Types   : MD_Type_Array (1 .. Out_Args_Count);
       Out_Arg_Names   : Name_Id_Array (1 .. Out_Args_Count);
 
    begin
+      if RISCV_C and then Ekind (E) = E_Procedure
+        and then Is_Imported (E) and then Is_Valued_Procedure (E)
+      then
+         Error_Msg_N ("pragma Import_Valued_Procedure is not supported by the "
+                      & "'R'I'S'C-V 'A'B'I implementation", E);
+      end if;
+
       --  If the return type has dynamic size, we need to add a parameter to
       --  which we pass the address for the return to be placed in. The pointer
       --  occupies one register slot.
@@ -1456,6 +1480,8 @@ package body GNATLLVM.Subprograms is
             when Subprog_Return =>
                if RK = RK_By_Reference then
                   Build_Ret (Get_Undef_Ref (Return_GT));
+               elsif RISCV_ABI.Record_Result (E).Kind /= Unchanged then
+                  Build_Ret (Get_Undef_Fn_Ret (Func));
                else
                   Build_Ret (Get_Undef (Return_GT));
                end if;
@@ -1837,14 +1863,18 @@ package body GNATLLVM.Subprograms is
    ---------------------------
 
    procedure Emit_Return_Statement (N : N_Simple_Return_Statement_Id) is
-      GT   : constant GL_Type          := Full_GL_Type (Current_Subp);
-      RK   : constant Return_Kind      := Get_Return_Kind (Current_Subp);
-      LRK  : constant L_Ret_Kind       := Get_L_Ret_Kind (Current_Subp);
-      Expr : constant Opt_N_Subexpr_Id := Expression (N);
-      E    : constant Entity_Id        :=
+      GT      : constant GL_Type          := Full_GL_Type (Current_Subp);
+      RK      : constant Return_Kind      := Get_Return_Kind (Current_Subp);
+      LRK     : constant L_Ret_Kind       := Get_L_Ret_Kind (Current_Subp);
+      Expr    : constant Opt_N_Subexpr_Id := Expression (N);
+      E       : constant Entity_Id        :=
         (if   Present (Expr) and then Nkind (Expr) = N_Identifier
          then Entity (Expr) else Empty);
-      V    : GL_Value                  := No_GL_Value;
+      Passing : constant Record_Passing   :=
+        (if RK in Value_Return | None
+         then RISCV_ABI.Record_Result (Current_Subp)
+         else No_Record_Passing);
+      V       : GL_Value                  := No_GL_Value;
 
    begin
       --  Start by handling our expression, if any. Note that we ignore
@@ -1854,13 +1884,25 @@ package body GNATLLVM.Subprograms is
       if Present (Expression (N))
         and then not (Emit_C and then Is_Zero_Size (GT))
       then
-         pragma Assert (RK /= None);
+         pragma Assert (RK /= None or else Passing.Kind = Ignored);
 
          --  If there's a parameter for the address to which to copy the
          --  return value, do the copy instead of returning the value.
 
          if RK = Return_By_Parameter then
             Emit_Assignment (Return_Address_Param, Expr);
+
+         --  If the return value is an ignored record, only emit the expression
+         --  for side effects.
+
+         elsif Passing.Kind = Ignored then
+            Discard (Emit_Conversion (Expr, GT));
+
+         --  If the return value is a record handled by our ABI implementation,
+         --  pack it as needed.
+
+         elsif Passing.Kind /= Unchanged then
+            V := Pack_Return (Emit_Conversion (Expr, GT), Passing, N);
 
          --  If we return by reference do just that. We don't do this if a
          --  Storage_Pool is specified unless this is the variable from
@@ -2316,6 +2358,9 @@ package body GNATLLVM.Subprograms is
       RK               : constant Return_Kind  := Get_Return_Kind   (Subp_Typ);
       LRK              : constant L_Ret_Kind   := Get_L_Ret_Kind    (Subp_Typ);
       Return_GT        : constant GL_Type      := Full_GL_Type      (Subp_Typ);
+      Ret_Passing      : constant Record_Passing :=
+        (if RK = RK_By_Reference then No_Record_Passing
+         else RISCV_ABI.Record_Result (Subp_Typ));
       Orig_Arg_Count   : constant Nat          := Number_In_Params  (Subp_Typ);
       Out_Arg_Count    : constant Nat          := Number_Out_Params (Subp_Typ);
       Out_Param        : Opt_Formal_Kind_Id    := First_Out_Param   (Subp_Typ);
@@ -2771,12 +2816,18 @@ package body GNATLLVM.Subprograms is
       case LRK is
          when Void =>
             Call (LLVM_Func, Fn_Typ, Args, E => Subp_Entity,
-                  CG_Loc => Sloc (N));
+                  CG_Loc => Sloc (N),
+                  SRet   => (if Ret_Passing.Kind = Indirect
+                             then Type_Of (Return_GT) else No_MD_Type));
 
-            --  If we're emitting C and the return type is of zero size,
-            --  we may get here, in which case our result is undef.
+            --  If we're emitting C and the return type is of zero size, or if
+            --  the target ABI says to ignore the return value (as in the case
+            --  of a zero-size values on RISC-V), we may get here, in which
+            --  case our result is undef.
 
-            if Emit_C and then Is_Zero_Size (Return_GT) then
+            if Ret_Passing.Kind = Ignored
+              or else (Emit_C and then Is_Zero_Size (Return_GT))
+            then
                Result := Get_Undef (Return_GT);
             end if;
 
@@ -2784,6 +2835,12 @@ package body GNATLLVM.Subprograms is
             if RK = RK_By_Reference then
                Result := Call_Ref (LLVM_Func, Fn_Typ, Args,
                                    E => Subp_Entity, CG_Loc => Sloc (N));
+            elsif Ret_Passing.Kind in Coerced | Expanded then
+               Result := Unpack_Return
+                 (Return_GT,
+                  Call_Relationship (LLVM_Func, Fn_Typ, Args, Unknown,
+                                     E => Subp_Entity, CG_Loc => Sloc (N)),
+                  Ret_Passing);
             else
                Result := Call (LLVM_Func, Fn_Typ, Args, E => Subp_Entity,
                                CG_Loc => Sloc (N));
@@ -3049,6 +3106,10 @@ package body GNATLLVM.Subprograms is
          end if;
 
          if RK = Return_By_Parameter then
+            if RISCV_ABI.Record_Result (E).Kind = Indirect then
+               Add_Struct_Return_Attribute (LLVM_Func, Type_Of (Return_GT));
+            end if;
+
             Add_Dereferenceable_Attribute (LLVM_Func, Param_Num, Return_GT);
             Add_Noalias_Attribute         (LLVM_Func, Param_Num);
             Add_Nocapture_Attribute       (LLVM_Func, Param_Num);

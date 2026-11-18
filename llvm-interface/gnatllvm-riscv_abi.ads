@@ -74,9 +74,7 @@ package GNATLLVM.RISCV_ABI is
    --  True if E is handled by this package
 
    function Argument_Registers return Register_Budget;
-   function Return_Registers return Register_Budget;
-   --  Determine the register budget for arguments and return values,
-   --  respectively, based on the ABI.
+   --  Determine the register budget for arguments based on the ABI
 
    procedure Consume_Registers
      (Budget : in out Register_Budget; MD : MD_Type);
@@ -85,6 +83,11 @@ package GNATLLVM.RISCV_ABI is
    function Classify_Record
      (GT : GL_Type; Budget : in out Register_Budget) return Record_Passing;
    --  Classify a native by-copy record and consume the registers it uses
+
+   function Record_Result
+     (E : Subprogram_Type_Or_Kind_Id) return Record_Passing;
+   --  If E is a function to which the RISC-V ABI for return values of record
+   --  type applies, compute how the record is supposed to be returned.
 
    function Pack_Record
      (V : GL_Value; Passing : Record_Passing; N : Node_Id)
@@ -97,5 +100,17 @@ package GNATLLVM.RISCV_ABI is
       Values  : GL_Value_Array;
       Name    : String := "") return GL_Value;
    --  Reconstruct an Ada value from its LLVM arguments
+
+   function Coerced_Return_Type (Passing : Record_Passing) return MD_Type;
+   --  The MD_Type to which the record should be coerced to return it from a
+   --  function.
+
+   function Pack_Return
+     (V : GL_Value; Passing : Record_Passing; N : Node_Id) return GL_Value;
+   --  Pack the record value V for returning from a function
+
+   function Unpack_Return
+     (GT : GL_Type; V : GL_Value; Passing : Record_Passing) return GL_Value;
+   --  Unpack the return value V returned from a function
 
 end GNATLLVM.RISCV_ABI;

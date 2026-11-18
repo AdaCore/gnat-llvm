@@ -31,6 +31,9 @@ package body GNATLLVM.RISCV_ABI is
    XLEN : constant := 64;
    --  We only support the LP64* ABIs for now
 
+   function Return_Registers return Register_Budget;
+   --  Determine the register budget for return values based on the ABI
+
    procedure Consume_Integer
      (Budget : in out Register_Budget; Size : ULL);
    --  Consume integer registers for a record of the given size. If Size is
@@ -447,6 +450,28 @@ package body GNATLLVM.RISCV_ABI is
       Store (Build_Or (V, Load (Ptr)), Ptr);
    end Store_Slot;
 
+   -------------------------
+   -- Record_Result --
+   -------------------------
+
+   function Record_Result
+     (E : Subprogram_Type_Or_Kind_Id) return Record_Passing
+   is
+   begin
+      if RISCV_ABI.Applies (E) then
+         declare
+            GT     : constant GL_Type := Full_GL_Type (E);
+            Budget : Register_Budget  := Return_Registers;
+         begin
+            if Is_Record_Type (GT) and then not Is_Nonnative_Type (GT) then
+               return Classify_Record (GT, Budget);
+            end if;
+         end;
+      end if;
+
+      return No_Record_Passing;
+   end Record_Result;
+
    -----------------
    -- Pack_Record --
    -----------------
@@ -522,5 +547,48 @@ package body GNATLLVM.RISCV_ABI is
             raise Program_Error;
       end case;
    end Unpack_Record;
+
+   function Coerced_Return_Type (Passing : Record_Passing) return MD_Type is
+     (if Passing.Count = 1 then Passing.Slots (1).MD
+      else Build_Struct_Type ((1 => Passing.Slots (1).MD,
+                               2 => Passing.Slots (2).MD),
+                              Field_Names => (1 .. 2 => No_Name)));
+
+   function Pack_Return
+     (V : GL_Value; Passing : Record_Passing; N : Node_Id) return GL_Value
+   is
+      Values : constant GL_Value_Array := Pack_Record (V, Passing, N);
+   begin
+      if Passing.Count = 1 then
+         return Values (1);
+      else
+         declare
+            MD  : constant MD_Type  := Coerced_Return_Type (Passing);
+            Ret : constant GL_Value :=
+              G (LLVM.Core.Get_Undef (+MD), Related_Type (V), MD, Unknown);
+         begin
+            return Insert_Value (Insert_Value (Ret, Values (1), 0),
+                                 Values (2), 1);
+         end;
+      end if;
+   end Pack_Return;
+
+   function Unpack_Return
+     (GT : GL_Type; V : GL_Value; Passing : Record_Passing) return GL_Value
+   is
+      Values : GL_Value_Array (1 .. Passing.Count);
+   begin
+      if Passing.Count = 1 then
+         Values (1) := V;
+      else
+         for J in Values'Range loop
+            Values (J) :=
+              G (Extract_Value (IR_Builder, +V, unsigned (J - 1), ""),
+                 GT, Passing.Slots (J).MD, Unknown);
+         end loop;
+      end if;
+
+      return Unpack_Record (GT, Passing, Values, "result");
+   end Unpack_Return;
 
 end GNATLLVM.RISCV_ABI;

@@ -51,8 +51,13 @@ package body GNATLLVM.Instructions is
       Args   : GL_Value_Array;
       Name   : String     := "";
       E      : Entity_Id  := Empty;
-      CG_Loc : Source_Ptr := No_Location) return Value_T;
+      CG_Loc : Source_Ptr := No_Location;
+      SRet   : MD_Type    := No_MD_Type) return Value_T;
    --  Internal version of Call and Call_Ref
+
+   function Struct_Return_Attribute (MD : MD_Type) return Attribute_T
+     with Pre => Present (MD);
+   --  Build an sret attribute for the type MD
 
    function GEP_To_Relationship_Internal
      (Ptr      : GL_Value;
@@ -1623,6 +1628,24 @@ package body GNATLLVM.Instructions is
                 Boolean_And_Data);
    end Atomic_Cmp_Xchg;
 
+   -----------------------------
+   -- Struct_Return_Attribute --
+   -----------------------------
+
+   function Struct_Return_Attribute (MD : MD_Type) return Attribute_T is
+     (Create_Type_Attribute (Get_Global_Context,
+                             Get_Enum_Attribute_Kind_For_Name ("sret", 4),
+                             +MD));
+
+   ---------------------------------
+   -- Add_Struct_Return_Attribute --
+   ---------------------------------
+
+   procedure Add_Struct_Return_Attribute (Func : GL_Value; MD : MD_Type) is
+   begin
+      Add_Attribute_At_Index (+Func, 1, Struct_Return_Attribute (MD));
+   end Add_Struct_Return_Attribute;
+
    -------------------
    -- Call_Internal --
    ------------------
@@ -1633,7 +1656,8 @@ package body GNATLLVM.Instructions is
       Args   : GL_Value_Array;
       Name   : String     := "";
       E      : Entity_Id  := Empty;
-      CG_Loc : Source_Ptr := No_Location) return Value_T
+      CG_Loc : Source_Ptr := No_Location;
+      SRet   : MD_Type    := No_MD_Type) return Value_T
    is
       function To_Param_Num (Idx : Nat) return unsigned;
       --  Map index in Args array to LLVM parameter number
@@ -1679,6 +1703,11 @@ package body GNATLLVM.Instructions is
       else
          Call_Inst := Call_2 (IR_Builder, Fn_T, LLVM_Func,
                               Arg_Values'Address, Arg_Values'Length, Name);
+      end if;
+
+      if Present (SRet) then
+         Add_Call_Site_Attribute (Call_Inst, 1,
+                                  Struct_Return_Attribute (SRet));
       end if;
 
       --   Set some parameter attributes based on the called function.
@@ -1878,10 +1907,11 @@ package body GNATLLVM.Instructions is
       Args   : GL_Value_Array;
       Name   : String     := "";
       E      : Entity_Id  := Empty;
-      CG_Loc : Source_Ptr := No_Location)
+      CG_Loc : Source_Ptr := No_Location;
+      SRet   : MD_Type    := No_MD_Type)
    is
    begin
-      Discard (Call_Internal (Func, +Fn_MD, Args, Name, E, CG_Loc));
+      Discard (Call_Internal (Func, +Fn_MD, Args, Name, E, CG_Loc, SRet));
    end Call;
 
    ------------------

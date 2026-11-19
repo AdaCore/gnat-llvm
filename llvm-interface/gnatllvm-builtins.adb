@@ -28,6 +28,7 @@ with GNATLLVM.Compile;      use GNATLLVM.Compile;
 with GNATLLVM.Conditionals; use GNATLLVM.Conditionals;
 with GNATLLVM.Conversions;  use GNATLLVM.Conversions;
 with GNATLLVM.Exprs;        use GNATLLVM.Exprs;
+with GNATLLVM.RISCV_ABI;    use GNATLLVM.RISCV_ABI;
 with GNATLLVM.Types;        use GNATLLVM.Types;
 with GNATLLVM.Subprograms;  use GNATLLVM.Subprograms;
 with GNATLLVM.Utils;        use GNATLLVM.Utils;
@@ -1384,6 +1385,11 @@ package body GNATLLVM.Builtins is
             Integer_GL_Type);
 
          if Is_A_Function (Memory_Compare_Fn) then
+            if RISCV_ABI.Applies_To_C then
+               Add_Integer_Extension_Attribute
+                 (+Memory_Compare_Fn, 0, Sign_Extension);
+            end if;
+
             Add_Nocapture_Attribute (Memory_Compare_Fn, 0);
             Add_Nocapture_Attribute (Memory_Compare_Fn, 1);
             Add_Readonly_Attribute  (Memory_Compare_Fn, 0);

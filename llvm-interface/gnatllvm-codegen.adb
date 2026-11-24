@@ -721,6 +721,8 @@ package body GNATLLVM.Codegen is
 
       SEH := Has_SEH (Normalized_Target_Triple.all);
       Is_Windows_Target := Is_Windows (Normalized_Target_Triple.all);
+      Is_RISCV64_Target :=
+        Starts_With (Normalized_Target_Triple.all, "riscv64");
       Need_Unwind_Tables := not Suppress_Checks;
       Force_Frame_Pointers :=
         Needs_Frame_Pointers (Normalized_Target_Triple.all);
@@ -914,6 +916,15 @@ package body GNATLLVM.Codegen is
 
       Set_Target             (Convert_Module, Normalized_Target_Triple.all);
       Set_Module_Data_Layout (Convert_Module, Module_Data_Layout);
+
+      --  Clang stores the ABI in the module for RISC-V only, so we do the same
+      --  here.
+
+      if Is_RISCV64_Target then
+         Add_Module_Flag
+           (Module, Module_Flag_Behavior_Error, "target-abi", 10,
+            MD_String_In_Context_2 (Get_Global_Context, ABI.all, ABI'Length));
+      end if;
 
       if PIC_Level > 0 then
          Set_Module_PIC_PIE (Module, PIC_Level, PIE_Level);

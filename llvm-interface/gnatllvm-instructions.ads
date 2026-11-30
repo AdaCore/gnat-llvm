@@ -975,10 +975,16 @@ package GNATLLVM.Instructions is
       Args   : GL_Value_Array;
       Name   : String     := "";
       E      : Entity_Id  := Empty;
-      CG_Loc : Source_Ptr := No_Location)
+      CG_Loc : Source_Ptr := No_Location;
+      SRet   : MD_Type    := No_MD_Type)
      with Pre => Present (Func) and then Present (Fn_MD)
                   and then (for all V of Args => Present (V)),
           Inline;
+
+   procedure Add_Struct_Return_Attribute (Func : GL_Value; MD : MD_Type)
+     with Pre => Is_A_Function (Func) and then Present (MD);
+   --  Mark the first parameter of Func as a pointer to caller-allocated space
+   --  for a return value of type MD.
 
    function Landing_Pad
      (MD               : MD_Type;

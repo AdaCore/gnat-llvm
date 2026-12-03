@@ -19,6 +19,7 @@ with Einfo.Utils; use Einfo.Utils;
 with Snames;      use Snames;
 
 with GNATLLVM.Codegen;      use GNATLLVM.Codegen;
+with GNATLLVM.Conversions;  use GNATLLVM.Conversions;
 with GNATLLVM.Environment;  use GNATLLVM.Environment;
 with GNATLLVM.Exprs;        use GNATLLVM.Exprs;
 with GNATLLVM.GLType;       use GNATLLVM.GLType;
@@ -59,11 +60,85 @@ package body GNATLLVM.RISCV_ABI is
    --  according to the slot definition Item. GT is the record type that's
    --  being reconstructed.
 
-   function Applies (E : Subprogram_Type_Or_Kind_Id) return Boolean is
+   function Extension_Attribute_Kind (Kind : Extension_Kind) return unsigned;
+   --  Return the LLVM enum attribute ID for Kind
+
+   function Applies_To_C return Boolean is
      (not Emit_C and then not Decls_Only
       and then Is_RISCV64_Target
-      and then ABI.all in "lp64" | "lp64f" | "lp64d"
-      and then Convention (E) = Convention_C);
+      and then ABI.all in "lp64" | "lp64f" | "lp64d");
+
+   function Applies (E : Subprogram_Type_Or_Kind_Id) return Boolean is
+     (Applies_To_C and then Convention (E) = Convention_C);
+
+   function Classify_Integer_Extension
+     (GT : GL_Type) return Integer_Extension
+   is
+      MD : constant MD_Type := Type_Of (GT);
+
+   begin
+      if not Is_Discrete_Type (GT) or else not Is_Integer (MD)
+        or else Get_Scalar_Size (MD) >= XLEN
+      then
+         return No_Extension;
+      end if;
+
+      --  The ABI widens narrow integers according to signedness up to 32 bits
+      --  and then sign-extends to XLEN, including unsigned 32-bit values.
+
+      return (if Get_Scalar_Size (MD) = 32
+                   or else not Is_Unsigned_For_Convert (GT)
+              then Sign_Extension else Zero_Extension);
+   end Classify_Integer_Extension;
+
+   function Extension_Attribute_Kind (Kind : Extension_Kind) return unsigned is
+      Name : constant String :=
+        (if Kind = Sign_Extension then "signext" else "zeroext");
+
+   begin
+      return Get_Enum_Attribute_Kind_For_Name (Name, Name'Length);
+   end Extension_Attribute_Kind;
+
+   procedure Add_Integer_Extension_Attribute
+     (V         : Value_T;
+      Index     : Attribute_Index_T;
+      Kind      : Extension_Kind;
+      Call_Site : Boolean := False)
+   is
+      Attr : constant Attribute_T := Create_Enum_Attribute
+        (Get_Global_Context, Extension_Attribute_Kind (Kind), 0);
+
+   begin
+      if Call_Site then
+         Add_Call_Site_Attribute (V, Index, Attr);
+      else
+         Add_Attribute_At_Index (V, Index, Attr);
+      end if;
+   end Add_Integer_Extension_Attribute;
+
+   procedure Copy_Integer_Extension_Attributes
+     (Func, Call_Inst : Value_T; Arg_Count : Nat)
+   is
+      Kind_ID : unsigned;
+      Attr    : Attribute_T;
+
+   begin
+      if Applies_To_C then
+
+         --  LLVM uses index 0 for the result and 1 for the first parameter.
+
+         for Kind in Extension_Kind loop
+            Kind_ID := Extension_Attribute_Kind (Kind);
+            for Index in 0 .. Arg_Count loop
+               Attr := Get_Enum_Attribute_At_Index
+                 (Func, unsigned (Index), Kind_ID);
+               if Attr /= null then
+                  Add_Call_Site_Attribute (Call_Inst, unsigned (Index), Attr);
+               end if;
+            end loop;
+         end loop;
+      end if;
+   end Copy_Integer_Extension_Attributes;
 
    function Argument_Registers return Register_Budget is
      (GPRs => 8,

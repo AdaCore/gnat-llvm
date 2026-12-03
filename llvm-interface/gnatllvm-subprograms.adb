@@ -240,6 +240,26 @@ package body GNATLLVM.Subprograms is
       Equal      => "=");
    --  Classifications made while constructing the LLVM signature
 
+   type Extension_Array is array (Nat range <>) of Integer_Extension;
+   --  Integer extension for the return value and each argument of an LLVM
+   --  function. The indices correspond to LLVM's attribute indices, meaning
+   --  that index 0 describes the return value, and parameter indices are
+   --  1-based.
+
+   type Extension_Profile is access constant Extension_Array;
+
+   package Extension_Profiles is new Simple_HTable
+     (Header_Num => Header_Num,
+      Key        => Subprogram_Type_Or_Kind_Id,
+      Element    => Extension_Profile,
+      No_Element => null,
+      Hash       => Hash,
+      Equal      => "=");
+   --  Integer extension profiles per subprogram, computed when we create the
+   --  subprogram and reused whenever we emit a call because LLVM requires the
+   --  integer extension attributes to be identical on the
+   --  declaration/definition and on the call sites.
+
    function Get_Activation_Record_Ptr
      (V : GL_Value; E : E_Component_Id) return GL_Value
      with Pre  => Is_Reference (V) and then Is_Record_Type (Related_Type (V)),
@@ -763,6 +783,28 @@ package body GNATLLVM.Subprograms is
       return MD;
    end Create_Subprogram_Type;
 
+   -----------------------------------------
+   -- Add_Subprogram_Extension_Attributes --
+   -----------------------------------------
+
+   procedure Add_Subprogram_Extension_Attributes
+     (V : Value_T; E : Subprogram_Type_Or_Kind_Id; Call_Site : Boolean)
+   is
+      Profile : constant Extension_Profile := Extension_Profiles.Get (E);
+
+   begin
+      if Profile = null then
+         return;
+      end if;
+
+      for J in Profile'Range loop
+         if Profile (J) /= No_Extension then
+            Add_Integer_Extension_Attribute
+              (V, Attribute_Index_T (J), Profile (J), Call_Site);
+         end if;
+      end loop;
+   end Add_Subprogram_Extension_Attributes;
+
    -------------------------------------
    -- Create_Subprogram_Type_Internal --
    -------------------------------------
@@ -806,6 +848,9 @@ package body GNATLLVM.Subprograms is
       In_Arg_Names    : Name_Id_Array (1 .. In_Args_Count);
       Out_Arg_Types   : MD_Type_Array (1 .. Out_Args_Count);
       Out_Arg_Names   : Name_Id_Array (1 .. Out_Args_Count);
+      Extensions      : Extension_Array
+        (0 .. (if RISCV_C then In_Args_Count else 0)) :=
+        (others => No_Extension);
 
    begin
       if RISCV_C and then Ekind (E) = E_Procedure
@@ -902,6 +947,9 @@ package body GNATLLVM.Subprograms is
 
                if RISCV_C then
                   Consume_Registers (Regs, In_Arg_Types (J));
+                  if PK = In_Value then
+                     Extensions (J) := Classify_Integer_Extension (GT);
+                  end if;
                end if;
 
                J := J + 1;
@@ -954,6 +1002,25 @@ package body GNATLLVM.Subprograms is
                                  Name        => Get_Ext_Name (E, "_RET"),
                                  Field_Names => Out_Arg_Names);
       end case;
+
+      --  Store the integer extension profile if any arguments or the return
+      --  value need an extension attribute to comply with the ABI.
+
+      if RISCV_C then
+         if LRK = Subprog_Return and then RK = Value_Return
+           and then Ret_Passing.Kind = Unchanged
+         then
+            Extensions (0) := Classify_Integer_Extension (Return_GT);
+         elsif LRK = Out_Return then
+            Extensions (0) := Classify_Integer_Extension
+              (Get_Param_GL_Type (First_Out_Param (E)));
+         end if;
+
+         if (for some Kind of Extensions => Kind /= No_Extension) then
+            Extension_Profiles.Set
+              (E, new Extension_Array'(Extensions (0 .. Last_In_Arg)));
+         end if;
+      end if;
 
       return Fn_Ty (In_Arg_Types (1 .. Last_In_Arg), Result_Typ,
                     In_Arg_Names (1 .. Last_In_Arg));
@@ -2353,8 +2420,6 @@ package body GNATLLVM.Subprograms is
         (if Direct_Call then Entity (Subp) else Full_Etype (Subp));
       Fn_Typ           : constant MD_Type       :=
         Create_Subprogram_Type (Subp_Typ);
-      Subp_Entity      : constant Entity_Id     :=
-        (if Direct_Call then Entity (Subp) else Empty);
       RK               : constant Return_Kind  := Get_Return_Kind   (Subp_Typ);
       LRK              : constant L_Ret_Kind   := Get_L_Ret_Kind    (Subp_Typ);
       Return_GT        : constant GL_Type      := Full_GL_Type      (Subp_Typ);
@@ -2815,7 +2880,7 @@ package body GNATLLVM.Subprograms is
 
       case LRK is
          when Void =>
-            Call (LLVM_Func, Fn_Typ, Args, E => Subp_Entity,
+            Call (LLVM_Func, Fn_Typ, Args, E => Subp_Typ,
                   CG_Loc => Sloc (N),
                   SRet   => (if Ret_Passing.Kind = Indirect
                              then Type_Of (Return_GT) else No_MD_Type));
@@ -2834,15 +2899,15 @@ package body GNATLLVM.Subprograms is
          when Subprog_Return =>
             if RK = RK_By_Reference then
                Result := Call_Ref (LLVM_Func, Fn_Typ, Args,
-                                   E => Subp_Entity, CG_Loc => Sloc (N));
+                                   E => Subp_Typ, CG_Loc => Sloc (N));
             elsif Ret_Passing.Kind in Coerced | Expanded then
                Result := Unpack_Return
                  (Return_GT,
                   Call_Relationship (LLVM_Func, Fn_Typ, Args, Unknown,
-                                     E => Subp_Entity, CG_Loc => Sloc (N)),
+                                     E => Subp_Typ, CG_Loc => Sloc (N)),
                   Ret_Passing);
             else
-               Result := Call (LLVM_Func, Fn_Typ, Args, E => Subp_Entity,
+               Result := Call (LLVM_Func, Fn_Typ, Args, E => Subp_Typ,
                                CG_Loc => Sloc (N));
             end if;
 
@@ -2853,14 +2918,14 @@ package body GNATLLVM.Subprograms is
             Write_Back
               (Out_LHSs (1), Out_Flds (1), Out_Idxs (1), Out_BRDs (1),
                Call (LLVM_Func, Fn_Typ, Args, Get_Param_GL_Type (Out_Param),
-                     E => Subp_Entity, CG_Loc => Sloc (N)),
+                     E => Subp_Typ, CG_Loc => Sloc (N)),
                LVs => Out_LVs (1),
                VFA => Out_VFAs (1));
 
          when Struct_Out | Struct_Out_Subprog =>
             Actual_Return :=
               Call_Relationship (LLVM_Func, Fn_Typ, Args, Unknown,
-                                 E => Subp_Entity, CG_Loc => Sloc (N));
+                                 E => Subp_Typ, CG_Loc => Sloc (N));
 
             --  First extract the return value (possibly returned by-ref)
 
@@ -3099,6 +3164,8 @@ package body GNATLLVM.Subprograms is
 
          Add_Common_Function_Attributes (LLVM_Func);
          Add_Inline_Attribute           (LLVM_Func, E);
+         Add_Subprogram_Extension_Attributes
+           (+LLVM_Func, E, Call_Site => False);
 
          if No_Return (E) then
             Set_Does_Not_Return (LLVM_Func);

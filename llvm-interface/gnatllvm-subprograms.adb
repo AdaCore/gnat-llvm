@@ -613,6 +613,7 @@ package body GNATLLVM.Subprograms is
    function Get_Return_Kind (E : Subprogram_Type_Or_Kind_Id) return Return_Kind
    is
       TE       : constant Void_Or_Type_Kind_Id := Etype (E);
+      Under_TE : constant Opt_Void_Or_Type_Kind_Id := Underlying_Type (TE);
       GT       : constant GL_Type              := Full_GL_Type (E);
       MD       : constant MD_Type               :=
         (if Ekind (GT) /= E_Void then Type_Of (GT) else No_MD_Type);
@@ -637,9 +638,14 @@ package body GNATLLVM.Subprograms is
       then
          return RK_By_Reference;
 
-      --  Otherwise, return by parameter for by-reference type
+      --  Extended returns use the caller's return slot for by-reference
+      --  types and for records whose size depends on a discriminant.
+      --  The latter can have a fixed-size LLVM representation.
 
-      elsif Is_By_Reference_Type (TE) then
+      elsif Is_By_Reference_Type (TE)
+        or else (Present (Under_TE) and then Is_Record_Type (Under_TE)
+                   and then Record_Size_Depends_On_Discriminant (Under_TE))
+      then
          return Return_By_Parameter;
 
       --  If we're returning a record on RISC-V, do whatever the ABI dictates

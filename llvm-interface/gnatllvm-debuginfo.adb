@@ -478,8 +478,7 @@ package body GNATLLVM.DebugInfo is
         (if   RK = None then No_Metadata_T
          else Create_Type_Data (Full_GL_Type (E)));
       Num_MDs     : constant Nat                   :=
-        (if   Present (E) then (Number_In_Params (E) +
-                                (if RK = Return_By_Parameter then 1 else 0))
+        (if   Present (E) then Number_In_Params (E)
          else 0);
       Types      : Metadata_Array (0 .. Num_MDs);
       S_Full_Name : constant String :=
@@ -591,8 +590,7 @@ package body GNATLLVM.DebugInfo is
          elsif LRK = Subprog_Return and then RK = Value_Return then
             Types (0) := Ret_MD;
          elsif RK = Return_By_Parameter then
-            Types (0) := No_Metadata_T;
-            Types (Idx) := Create_Pointer_To (Ret_MD);
+            Types (0) := Ret_MD;
          else
             Types (0) := No_Metadata_T;
          end if;

@@ -1,0 +1,101 @@
+------------------------------------------------------------------------------
+--                             G N A T - L L V M                            --
+--                                                                          --
+--                     Copyright (C) 2013-2026, AdaCore                     --
+--                                                                          --
+-- This is free software;  you can redistribute it  and/or modify it  under --
+-- terms of the  GNU General Public License as published  by the Free Soft- --
+-- ware  Foundation;  either version 3,  or (at your option) any later ver- --
+-- sion.  This software is distributed in the hope  that it will be useful, --
+-- but WITHOUT ANY WARRANTY;  without even the implied warranty of MERCHAN- --
+-- TABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public --
+-- License for  more details.  You should have  received  a copy of the GNU --
+-- General  Public  License  distributed  with  this  software;   see  file --
+-- COPYING3.  If not, go to http://www.gnu.org/licenses for a complete copy --
+-- of the license.                                                          --
+------------------------------------------------------------------------------
+
+with GNATLLVM.GLValue; use GNATLLVM.GLValue;
+with GNATLLVM.MDType;  use GNATLLVM.MDType;
+
+package GNATLLVM.RISCV_ABI is
+
+   --  This package implements the calling convention aspects of the RISC-V
+   --  ABI, currently limited to the 64-bit ABIs (see
+   --  https://riscv-non-isa.github.io/riscv-elf-psabi-doc).
+
+   type Register_Budget is record
+      GPRs : Nat := 8;
+      FPRs : Nat := 0;
+      FLEN : Nat := 0;
+   end record;
+   --  Available general-purpose and floating-point registers, and the ABI
+   --  width of the floating-point registers.
+
+   type Passing_Kind is
+     (Unchanged,
+      --  Pass as is
+
+      Ignored,
+      --  Don't pass at all. This is used for zero-size records.
+
+      Coerced,
+      --  Coerce to the slot's MD_Type. This allows us to make use of LLVM's
+      --  existing handling of large integers and arrays (which are passed by
+      --  component); we would otherwise have to deal with stack allocations
+      --  and register/stack splits ourselves.
+
+      Expanded,
+      --  Pass in registers. We use this for records which are flattened
+      --  according to the Hardware Floating-Point Calling Convention.
+
+      Indirect);
+      --  Move to memory and pass the address
+
+   type Slot is record
+      MD     : MD_Type := No_MD_Type;
+      Offset : ULL     := 0;
+      Width  : Nat     := 0;
+   end record;
+   --  Offset and Width are in bits. Width is only set for a bitfield.
+
+   type Slot_Array is array (Nat range <>) of Slot;
+
+   type Record_Passing is record
+      Kind  : Passing_Kind := Unchanged;
+      Count : Nat range 0 .. 2 := 0;
+      Slots : Slot_Array (1 .. 2);
+   end record;
+   --  Description of how to pass a record according to the ABI
+
+   No_Record_Passing : constant Record_Passing := (others => <>);
+
+   function Applies (E : Subprogram_Type_Or_Kind_Id) return Boolean;
+   --  True if E is handled by this package
+
+   function Argument_Registers return Register_Budget;
+   function Return_Registers return Register_Budget;
+   --  Determine the register budget for arguments and return values,
+   --  respectively, based on the ABI.
+
+   procedure Consume_Registers
+     (Budget : in out Register_Budget; MD : MD_Type);
+   --  Account for an ordinary parameter of the given type
+
+   function Classify_Record
+     (GT : GL_Type; Budget : in out Register_Budget) return Record_Passing;
+   --  Classify a native by-copy record and consume the registers it uses
+
+   function Pack_Record
+     (V : GL_Value; Passing : Record_Passing; N : Node_Id)
+      return GL_Value_Array;
+   --  Make the LLVM arguments, including a private copy for Indirect
+
+   function Unpack_Record
+     (GT      : GL_Type;
+      Passing : Record_Passing;
+      Values  : GL_Value_Array;
+      Name    : String := "") return GL_Value;
+   --  Reconstruct an Ada value from its LLVM arguments
+
+end GNATLLVM.RISCV_ABI;

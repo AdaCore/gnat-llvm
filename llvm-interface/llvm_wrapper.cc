@@ -245,6 +245,10 @@ extern "C" void Add_Writeonly_Attribute(Function *fn, unsigned idx) {
     fn->addParamAttr(idx, Attribute::WriteOnly);
 }
 
+extern "C" void Add_Optimize_For_Size_Attribute(Function *fn) {
+  fn->addFnAttr(Attribute::OptimizeForSize);
+}
+
 extern "C" void Add_Opt_For_Fuzzing_Attribute(Function *fn) {
   fn->addFnAttr(Attribute::OptForFuzzing);
 }
@@ -774,6 +778,13 @@ LLVM_Optimize_Module(Module *M, TargetMachine *TM, int CodeOptLevel,
                              : CodeOptLevel == 2 ? OptimizationLevel::O2
                              : CodeOptLevel == 3 ? OptimizationLevel::O3
                                                  : OptimizationLevel::O0);
+  // LLVM 23 removed the Os pipeline. For -Os, use the O2 pipeline with
+  // the optsize attribute.
+#if LLVM_VERSION_MAJOR < 23
+  if (CodeOptLevel == 2 && SizeOptLevel == 1)
+    Level = OptimizationLevel::Os;
+#endif
+
   PTO.LoopUnrolling = UnrollLoops;
   PTO.LoopInterleaving = UnrollLoops;
   PTO.LoopVectorization = LoopVectorization;

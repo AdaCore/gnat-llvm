@@ -172,6 +172,10 @@ package GNATLLVM.Wrapper is
    procedure Add_Writeonly_Attribute (Func : Value_T; Idx : unsigned)
      with Import, Convention => C, External_Name => "Add_Writeonly_Attribute";
 
+   procedure Add_Optimize_For_Size_Attribute (Func : Value_T)
+     with Import, Convention => C,
+          External_Name => "Add_Optimize_For_Size_Attribute";
+
    procedure Add_Opt_For_Fuzzing_Attribute (Func : Value_T)
      with Import, Convention => C,
           External_Name => "Add_Opt_For_Fuzzing_Attribute";

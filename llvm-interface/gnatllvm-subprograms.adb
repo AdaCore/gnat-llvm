@@ -1668,6 +1668,10 @@ package body GNATLLVM.Subprograms is
 
    procedure Add_Common_Function_Attributes (Func : GL_Value) is
    begin
+      if Size_Opt_Level = 1 then
+         Add_Optimize_For_Size_Attribute (Func);
+      end if;
+
       Add_Named_Attribute (Func, "target-cpu", CPU.all);
 
       if Features.all /= "" then

@@ -39,6 +39,7 @@ with GNATLLVM.Environment;  use GNATLLVM.Environment;
 with GNATLLVM.GLType;       use GNATLLVM.GLType;
 with GNATLLVM.Instructions; use GNATLLVM.Instructions;
 with GNATLLVM.MDType;       use GNATLLVM.MDType;
+with GNATLLVM.RISCV_ABI;    use GNATLLVM.RISCV_ABI;
 with GNATLLVM.Types;        use GNATLLVM.Types;
 with GNATLLVM.Utils;        use GNATLLVM.Utils;
 with GNATLLVM.Variables;    use GNATLLVM.Variables;
@@ -787,18 +788,39 @@ package body GNATLLVM.Blocks is
    function Get_Raise_Fn
      (Kind : RT_Exception_Code; Ext : Boolean := False) return GL_Value
    is
+      function Add_Raise_Function
+        (Name : String; Fn_Type : MD_Type) return GL_Value;
+      --  Declare a raise routine whose file address is followed by integers
+
       Int_MD   : constant MD_Type := Type_Of (Integer_GL_Type);
       Fun_Type : MD_Type          :=
         Fn_Ty ((1 => Address_MD, 2 => Int_MD), Void_Ty);
+
+      function Add_Raise_Function
+        (Name : String; Fn_Type : MD_Type) return GL_Value
+      is
+         Func : constant GL_Value :=
+           Add_Global_Function (Name, Fn_Type, Void_GL_Type,
+                                Can_Throw => True, Can_Return => False);
+
+      begin
+         if RISCV_ABI.Applies_To_C and then Is_A_Function (Func) then
+            for Index in 2 .. Parameter_Count (Fn_Type) loop
+               Add_Integer_Extension_Attribute
+                 (+Func, Attribute_Index_T (Index), Sign_Extension);
+            end loop;
+         end if;
+
+         return Func;
+      end Add_Raise_Function;
 
    begin
       --  If we're using a last-chance handler, that's the function we need
 
       if No_Exception_Handlers_Set then
          if No (LCH_Fn) then
-            LCH_Fn := Add_Global_Function
-              ("__gnat_last_chance_handler", Fun_Type,
-               Void_GL_Type, Can_Throw => True, Can_Return => False);
+            LCH_Fn := Add_Raise_Function ("__gnat_last_chance_handler",
+                                          Fun_Type);
          end if;
 
          return LCH_Fn;
@@ -824,9 +846,8 @@ package body GNATLLVM.Blocks is
                   pragma Assert (Standard.False);
             end case;
 
-            Rcheck_Ext_FNs (Kind) := Add_Global_Function
-              (Rcheck_Names (Kind).all & "_ext", Fun_Type, Void_GL_Type,
-               Can_Throw => True, Can_Return => False);
+            Rcheck_Ext_FNs (Kind) := Add_Raise_Function
+              (Rcheck_Names (Kind).all & "_ext", Fun_Type);
          end if;
 
          return Rcheck_Ext_FNs (Kind);
@@ -835,9 +856,8 @@ package body GNATLLVM.Blocks is
       --  function for this exception code and create one if not.
 
       elsif No (Rcheck_FNs (Kind)) then
-         Rcheck_FNs (Kind) := Add_Global_Function
-           (Rcheck_Names (Kind).all, Fun_Type,
-            Void_GL_Type, Can_Throw => True, Can_Return => False);
+         Rcheck_FNs (Kind) :=
+           Add_Raise_Function (Rcheck_Names (Kind).all, Fun_Type);
       end if;
 
       return Rcheck_FNs (Kind);

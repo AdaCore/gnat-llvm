@@ -26,6 +26,7 @@ with GNATLLVM.Blocks;      use GNATLLVM.Blocks;
 with GNATLLVM.Codegen;     use GNATLLVM.Codegen;
 with GNATLLVM.Conversions; use GNATLLVM.Conversions;
 with GNATLLVM.GLType;      use GNATLLVM.GLType;
+with GNATLLVM.RISCV_ABI;   use GNATLLVM.RISCV_ABI;
 with GNATLLVM.Subprograms; use GNATLLVM.Subprograms;
 with GNATLLVM.Types;       use GNATLLVM.Types;
 with GNATLLVM.Utils;       use GNATLLVM.Utils;
@@ -1708,6 +1709,20 @@ package body GNATLLVM.Instructions is
       if Present (SRet) then
          Add_Call_Site_Attribute (Call_Inst, 1,
                                   Struct_Return_Attribute (SRet));
+      end if;
+
+      --  If we have an entity, use it to derive the integer extension
+      --  attributes needed for the ABI.
+
+      if Present (E) then
+         Add_Subprogram_Extension_Attributes (Call_Inst, E, Call_Site => True);
+
+      --  Otherwise, we may still be able to get the required attributes from
+      --  the LLVM function declaration. This is the case for generated calls
+      --  to imported C functions like the last-chance handler.
+
+      elsif Is_A_Function (Func) then
+         Copy_Integer_Extension_Attributes (LLVM_Func, Call_Inst, Args'Length);
       end if;
 
       --   Set some parameter attributes based on the called function.

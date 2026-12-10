@@ -70,8 +70,32 @@ package GNATLLVM.RISCV_ABI is
 
    No_Record_Passing : constant Record_Passing := (others => <>);
 
+   function Applies_To_C return Boolean;
+   --  True if the target uses one of the C ABIs handled by this package
+
    function Applies (E : Subprogram_Type_Or_Kind_Id) return Boolean;
    --  True if E is handled by this package
+
+   type Integer_Extension is (No_Extension, Sign_Extension, Zero_Extension);
+
+   subtype Extension_Kind is Integer_Extension
+     range Sign_Extension .. Zero_Extension;
+
+   function Classify_Integer_Extension
+     (GT : GL_Type) return Integer_Extension;
+   --  Determine how to extend an integer argument or return value, if at all
+
+   procedure Add_Integer_Extension_Attribute
+     (V         : Value_T;
+      Index     : Attribute_Index_T;
+      Kind      : Extension_Kind;
+      Call_Site : Boolean := False);
+   --  Apply a classified extension to a function or call site
+
+   procedure Copy_Integer_Extension_Attributes
+     (Func, Call_Inst : Value_T; Arg_Count : Nat)
+     with Pre => Present (Is_A_Function (Func));
+   --  Copy the extension attributes from a declaration to a call
 
    function Argument_Registers return Register_Budget;
    --  Determine the register budget for arguments based on the ABI

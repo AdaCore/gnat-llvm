@@ -2040,6 +2040,15 @@ package body GNATLLVM.GLValue is
       Add_Writeonly_Attribute (+V, unsigned (Idx));
    end Add_Writeonly_Attribute;
 
+   -------------------------------------
+   -- Add_Optimize_For_Size_Attribute --
+   -------------------------------------
+
+   procedure Add_Optimize_For_Size_Attribute (V : GL_Value) is
+   begin
+      Add_Optimize_For_Size_Attribute (+V);
+   end Add_Optimize_For_Size_Attribute;
+
    -----------------------------------
    -- Add_Opt_For_Fuzzing_Attribute --
    -----------------------------------

@@ -98,7 +98,7 @@ setup:
 	  $(LN_S) $(GNAT_SRC)/libgnat/$$f obj; \
 	done
 	./check_for_LLVM_aliasing_bug.sh "$(LLVM_CONFIG)"
-	./check_for_llvm_apis.sh "$(LLVM_CONFIG)"
+	./check_for_llvm_apis.sh "$(LLVM_CONFIG)" "$(LLVM_CXXFLAGS)"
 	./configure_default_target.sh "$(llvm_target)"
 
 build: setup force

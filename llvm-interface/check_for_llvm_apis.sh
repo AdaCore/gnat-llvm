@@ -1,11 +1,10 @@
 #! /bin/bash
 set -u
 
-# Usage: check_for_llvm_api.sh "path/to/llvm-config"
+# Usage: check_for_llvm_apis.sh "path/to/llvm-config" "LLVM C++ flags"
 
 llvm_config="$1"
-
-cxxflags=$($llvm_config --cxxflags)
+cxxflags="$2"
 ldflags=$($llvm_config  --libs all --ldflags --system-libs)
 
 # The output defines.

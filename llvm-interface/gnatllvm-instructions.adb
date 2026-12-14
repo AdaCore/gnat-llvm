@@ -1744,6 +1744,7 @@ package body GNATLLVM.Instructions is
          --  that's an activation record, mark it in the call too.
 
          if (Is_A_Function (Func)
+               and then To_Param_Num (J) < Count_Params (LLVM_Func)
                and then not Restrictions_On_Target.Set
                               (No_Implicit_Dynamic_Code)
                and then Has_Nest_Attribute (LLVM_Func, To_Param_Num (J)))

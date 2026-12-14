@@ -240,6 +240,16 @@ package body GNATLLVM.Subprograms is
       Equal      => "=");
    --  Classifications made while constructing the LLVM signature
 
+   package Variadic_Arg_Counts is new Simple_HTable
+     (Header_Num => Header_Num,
+      Key        => Subprogram_Type_Or_Kind_Id,
+      Element    => Nat,
+      No_Element => 0,
+      Hash       => Hash,
+      Equal      => "=");
+   --  Number of call operands per subprogram, including those after the
+   --  ellipsis (which are only visible at call sites).
+
    type Extension_Array is array (Nat range <>) of Integer_Extension;
    --  Integer extension for the return value and each argument of an LLVM
    --  function. The indices correspond to LLVM's attribute indices, meaning
@@ -792,7 +802,15 @@ package body GNATLLVM.Subprograms is
          return;
       end if;
 
-      for J in Profile'Range loop
+      --  The extension profile accounts for all parameters, including any
+      --  variadic arguments. Those are only visible at call sites, where we
+      --  specify the actual parameters; in the LLVM function declaration, the
+      --  variadic arguments are expressed with an ellipsis and hence don't get
+      --  any attributes.
+
+      for J in 0 .. (if Call_Site then Profile'Last
+                     else Nat (Count_Params (V)))
+      loop
          if Profile (J) /= No_Extension then
             Add_Integer_Extension_Attribute
               (V, Attribute_Index_T (J), Profile (J), Call_Site);
@@ -817,6 +835,10 @@ package body GNATLLVM.Subprograms is
         or else (not Has_S_Link and then Force_Activation_Record_Parameter
                    and then not Foreign);
       RISCV_C         : constant Boolean        := RISCV_ABI.Applies (E);
+      Variadic        : constant Boolean        := RISCV_ABI.Is_Variadic (E);
+      Fixed_Left      : Nat                     :=
+        (if Variadic then Convention_Id'Pos (Convention (E))
+           - Convention_Id'Pos (Convention_C_Variadic_0) else 0);
       Regs            : Register_Budget         := Argument_Registers;
       Ret_Passing     : constant Record_Passing :=
         (if RK = Value_Return then RISCV_ABI.Record_Result (E)
@@ -838,6 +860,7 @@ package body GNATLLVM.Subprograms is
         First_Formal_With_Extras (E);
       J               : Nat                     := 1;
       Last_In_Arg     : Nat;
+      Last_Fixed_Arg  : Nat                     := 0;
       Result_Typ      : MD_Type                 := Ret_Typ;
       In_Arg_Types    : MD_Type_Array (1 .. In_Args_Count);
       In_Arg_Names    : Name_Id_Array (1 .. In_Args_Count);
@@ -864,6 +887,7 @@ package body GNATLLVM.Subprograms is
          In_Arg_Names (1) := Name_Find ("_return");
          Ret_Typ          := Void_Ty;
          J                := 2;
+         Last_Fixed_Arg   := 1;
          Regs.GPRs        := Regs.GPRs - 1;
       end if;
 
@@ -882,6 +906,10 @@ package body GNATLLVM.Subprograms is
             MD        : constant MD_Type    := Type_Of (GT);
             PK        : constant Param_Kind := Get_Param_Kind (Param_Ent);
             PK_By_Ref : constant Boolean    := PK_Is_Reference (PK);
+            Is_Fixed  : constant Boolean    := not Variadic or Fixed_Left > 0;
+            Arg_GT    : constant GL_Type    :=
+              (if not Is_Fixed and then PK = In_Value
+               then Variadic_Promotion (GT) else GT);
             Size      : constant ULL        :=
               (if   Decls_Only or else Is_Nonnative_Type (GT) then 0
                else Get_Type_Size (MD));
@@ -913,7 +941,7 @@ package body GNATLLVM.Subprograms is
             then
                declare
                   Passing : constant Record_Passing :=
-                    Classify_Record (GT, Regs);
+                    Classify_Record (GT, Regs, Is_Fixed);
                begin
                   RISCV_Parameters.Set (Param_Ent, Passing);
 
@@ -937,19 +965,27 @@ package body GNATLLVM.Subprograms is
                   then  Pointer_Type (Type_Of (Full_Component_GL_Type (GT)))
                   elsif PK = In_Value_By_Int then Int_Ty (Nat (Size))
                   elsif PK_By_Ref then Create_Access_Type_To (GT)
-                  else  Type_Of (GT));
+                  else  Type_Of (Arg_GT));
                In_Arg_Names (J) := Get_Ext_Name (Param_Ent);
 
                if RISCV_C then
-                  Consume_Registers (Regs, In_Arg_Types (J));
+                  if Is_Fixed then
+                     Consume_Registers (Regs, In_Arg_Types (J));
+                  end if;
+
                   if PK = In_Value then
-                     Extensions (J) := Classify_Integer_Extension (GT);
+                     Extensions (J) := Classify_Integer_Extension (Arg_GT);
                   end if;
                end if;
 
                J := J + 1;
             end if;
          end;
+
+         if Fixed_Left > 0 then
+            Fixed_Left := Fixed_Left - 1;
+            Last_Fixed_Arg := J - 1;
+         end if;
 
          Next_Formal_With_Extras (Param_Ent);
       end loop;
@@ -1017,8 +1053,14 @@ package body GNATLLVM.Subprograms is
          end if;
       end if;
 
-      return Fn_Ty (In_Arg_Types (1 .. Last_In_Arg), Result_Typ,
-                    In_Arg_Names (1 .. Last_In_Arg));
+      if Variadic then
+         Variadic_Arg_Counts.Set (E, Last_In_Arg);
+         return Fn_Ty (In_Arg_Types (1 .. Last_Fixed_Arg), Result_Typ,
+                       In_Arg_Names (1 .. Last_Fixed_Arg), Varargs => True);
+      else
+         return Fn_Ty (In_Arg_Types (1 .. Last_In_Arg), Result_Typ,
+                       In_Arg_Names (1 .. Last_In_Arg));
+      end if;
    end Create_Subprogram_Type_Internal;
 
    -----------------------------------
@@ -2425,7 +2467,6 @@ package body GNATLLVM.Subprograms is
       Ret_Passing      : constant Record_Passing :=
         (if RK = RK_By_Reference then No_Record_Passing
          else RISCV_ABI.Record_Result (Subp_Typ));
-      Orig_Arg_Count   : constant Nat          := Number_In_Params  (Subp_Typ);
       Out_Arg_Count    : constant Nat          := Number_Out_Params (Subp_Typ);
       Out_Param        : Opt_Formal_Kind_Id    := First_Out_Param   (Subp_Typ);
       No_Adjust_LV     : constant Boolean      := Contains_Discriminant (N);
@@ -2442,9 +2483,9 @@ package body GNATLLVM.Subprograms is
         or else (not Has_S_Link and then Force_Activation_Record_Parameter
                  and then not Foreign);
       Arg_Count        : constant Nat          :=
-        (if RISCV_ABI.Applies (Subp_Typ) then Parameter_Count (Fn_Typ)
-         else Orig_Arg_Count + (if This_Adds_S_Link then 1 else 0)
-           + (if RK = Return_By_Parameter then 1 else 0));
+        (if Is_Varargs_Function (Fn_Typ)
+         then Variadic_Arg_Counts.Get (Subp_Typ)
+         else Parameter_Count (Fn_Typ));
       Args             : GL_Value_Array (1 .. Arg_Count);
       WBs              : WB_Array       (1 .. Arg_Count) :=
         (others => (No_GL_Value, No_GL_Value, Empty, null, No_BRD,
@@ -2816,6 +2857,22 @@ package body GNATLLVM.Subprograms is
                      end;
                   else
                      Arg := Get (Arg, Data);
+
+                     --  If this is a variadic argument, apply the promotions
+                     --  required by the C standard.
+
+                     if PK = In_Value and then Is_Varargs_Function (Fn_Typ)
+                       and then In_Idx > Parameter_Count (Fn_Typ)
+                     then
+                        declare
+                           Promoted_GT : constant GL_Type :=
+                             Variadic_Promotion (GT);
+                        begin
+                           if GT /= Promoted_GT then
+                              Arg := Convert (Arg, Promoted_GT);
+                           end if;
+                        end;
+                     end if;
                   end if;
                end if;
 
@@ -3225,7 +3282,14 @@ package body GNATLLVM.Subprograms is
 
                Check_Convention (Formal);
 
-               if PK = Activation_Record then
+               if Is_Varargs_Function (Subp_Type)
+                 and then Nat (Param_Num) >= Parameter_Count (Subp_Type)
+               then
+                  --  Variadic arguments are represented with an ellipsis in
+                  --  LLVM function declarations; they can't have attributes.
+
+                  null;
+               elsif PK = Activation_Record then
                   Add_Dereferenceable_Attribute (LLVM_Func, Param_Num, DT);
                   Add_Noalias_Attribute         (LLVM_Func, Param_Num);
                   Add_Nocapture_Attribute       (LLVM_Func, Param_Num);

@@ -76,6 +76,15 @@ package GNATLLVM.RISCV_ABI is
    function Applies (E : Subprogram_Type_Or_Kind_Id) return Boolean;
    --  True if E is handled by this package
 
+   function Is_Variadic (E : Subprogram_Type_Or_Kind_Id) return Boolean;
+   --  True for a variadic C import or designated subprogram type handled by
+   --  this package.
+
+   function Variadic_Promotion (GT : GL_Type) return GL_Type;
+   --  Apply the C default argument promotions to a by-value unnamed formal.
+   --  These are promotions that the C standard mandates; they're not specific
+   --  to the RISC-V ABI.
+
    type Integer_Extension is (No_Extension, Sign_Extension, Zero_Extension);
 
    subtype Extension_Kind is Integer_Extension
@@ -105,8 +114,11 @@ package GNATLLVM.RISCV_ABI is
    --  Account for an ordinary parameter of the given type
 
    function Classify_Record
-     (GT : GL_Type; Budget : in out Register_Budget) return Record_Passing;
-   --  Classify a native by-copy record and consume the registers it uses
+     (GT       : GL_Type;
+      Budget   : in out Register_Budget;
+      Is_Fixed : Boolean := True) return Record_Passing;
+   --  Classify a native by-copy record and consume registers for a named
+   --  parameter. LLVM allocates the registers for unnamed parameters.
 
    function Record_Result
      (E : Subprogram_Type_Or_Kind_Id) return Record_Passing;

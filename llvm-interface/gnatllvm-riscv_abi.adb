@@ -17,6 +17,7 @@
 
 with Einfo.Utils; use Einfo.Utils;
 with Snames;      use Snames;
+with Stand;       use Stand;
 
 with GNATLLVM.Codegen;      use GNATLLVM.Codegen;
 with GNATLLVM.Conversions;  use GNATLLVM.Conversions;
@@ -69,7 +70,33 @@ package body GNATLLVM.RISCV_ABI is
       and then ABI.all in "lp64" | "lp64f" | "lp64d");
 
    function Applies (E : Subprogram_Type_Or_Kind_Id) return Boolean is
-     (Applies_To_C and then Convention (E) = Convention_C);
+     ((Applies_To_C and then Convention (E) = Convention_C)
+      or else Is_Variadic (E));
+
+   function Is_Variadic (E : Subprogram_Type_Or_Kind_Id) return Boolean is
+     (Applies_To_C and then Convention (E) in Convention_C_Variadic
+      and then (Ekind (E) = E_Subprogram_Type or else Is_Imported (E)));
+
+   ------------------------
+   -- Variadic_Promotion --
+   ------------------------
+
+   function Variadic_Promotion (GT : GL_Type) return GL_Type is
+      MD : constant MD_Type :=
+        (if Is_Padded_GL_Type (GT)
+         then Type_Of (Primitive_GL_Type (GT))
+         else Type_Of (GT));
+   begin
+      if Is_Discrete_Type (GT) and then Is_Integer (MD)
+        and then Get_Scalar_Size (MD) < 32
+      then
+         return Int_32_GL_Type;
+      elsif Is_Float (MD) and then Float_Bits (MD) < 64 then
+         return Full_GL_Type (Standard_Long_Float);
+      else
+         return GT;
+      end if;
+   end Variadic_Promotion;
 
    function Classify_Integer_Extension
      (GT : GL_Type) return Integer_Extension
@@ -178,7 +205,9 @@ package body GNATLLVM.RISCV_ABI is
    ---------------------
 
    function Classify_Record
-     (GT : GL_Type; Budget : in out Register_Budget) return Record_Passing
+     (GT       : GL_Type;
+      Budget   : in out Register_Budget;
+      Is_Fixed : Boolean := True) return Record_Passing
    is
       Size   : constant ULL    := Get_Type_Size (GT);
       Result : Record_Passing;
@@ -354,7 +383,7 @@ package body GNATLLVM.RISCV_ABI is
       --  If we can use floating-point registers, try to fit the (flattened)
       --  record's fields into one FPR, two FPRs, or one FPR and one GPR.
 
-      elsif Budget.FPRs > 0 and then Flatten (GT)
+      elsif Is_Fixed and then Budget.FPRs > 0 and then Flatten (GT)
         and then FPRs > 0 and then FPRs <= Budget.FPRs
         and then GPRs <= Budget.GPRs
       then
@@ -379,10 +408,15 @@ package body GNATLLVM.RISCV_ABI is
          return Result;
       end if;
 
-      --  Otherwise, use the Integer Calling Convention. First of all, consume
-      --  up to two GPRs; note that the remaining budget is an out parameter.
+      --  Otherwise, use the Integer Calling Convention. Keep track of GPRs
+      --  used by named arguments for subsequent floating-point classification.
+      --  Bookkeeping doesn't matter anymore once we reach the variadic
+      --  arguments because the ABI says that they can never use the Hardware
+      --  Floating-Point Calling Convention.
 
-      Consume_Integer (Budget, Size);
+      if Is_Fixed then
+         Consume_Integer (Budget, Size);
+      end if;
 
       --  Now compute the type to coerce to. We use a single value to represent
       --  the entire record, except in the indirect case, where the value is a

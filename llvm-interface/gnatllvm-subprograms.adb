@@ -3164,12 +3164,8 @@ package body GNATLLVM.Subprograms is
       Return_DT   : constant GL_Type     :=
           (if   Is_Access_Type (Return_GT)
            then Full_Designated_GL_Type (Return_GT) else No_GL_Type);
-      Pure_Func   : constant Boolean     := Has_Pragma_Pure_Function (E);
       LLVM_Func   : GL_Value             := Get_Dup_Global_Value (E);
       Param_Num   : Natural              := 0;
-      Readonly    : Boolean              :=
-          Pure_Func or else (Is_Pure (E) and then not Is_Imported
-                             and then Ekind (E) = E_Function);
       Formal      : Opt_Formal_Kind_Id;
 
    begin
@@ -3236,7 +3232,6 @@ package body GNATLLVM.Subprograms is
 
          if No_Return (E) then
             Set_Does_Not_Return (LLVM_Func);
-            Readonly := False;
          end if;
 
          if RK = Return_By_Parameter then
@@ -3247,7 +3242,6 @@ package body GNATLLVM.Subprograms is
             Add_Dereferenceable_Attribute (LLVM_Func, Param_Num, Return_GT);
             Add_Noalias_Attribute         (LLVM_Func, Param_Num);
             Add_Nocapture_Attribute       (LLVM_Func, Param_Num);
-            Readonly  := False;
             Param_Num := Param_Num + 1;
          elsif Get_L_Ret_Kind (E) = Subprog_Return then
             if RK = Value_Return and then Is_Access_Type (Return_GT)
@@ -3276,18 +3270,6 @@ package body GNATLLVM.Subprograms is
                   else No_GL_Type);
 
             begin
-               --  If we can write a reference parameter, the function is not
-               --  Readonly. Likewise if this is an In parameter of type
-               --  Address since we may use it to write through. But allow
-               --  Address if we also have Pure_Function.
-
-               if (PK_Is_Reference (PK) and then PK /= PK_By_Ref_In)
-                 or else (PK = In_Value and then Is_Descendant_Of_Address (GT)
-                            and then not Pure_Func)
-               then
-                  Readonly := False;
-               end if;
-
                --  Verify that the convention is valid and compute
                --  any parameter attributes.
 
@@ -3343,8 +3325,6 @@ package body GNATLLVM.Subprograms is
                  and then not Is_Unconstrained_Array (DT)
                  and then Ekind (DT) /= E_Subprogram_Type
                then
-                  Readonly := False;
-
                   if Can_Never_Be_Null (GT) then
                      Add_Dereferenceable_Attribute (LLVM_Func, Param_Num, DT);
                   else
@@ -3369,18 +3349,10 @@ package body GNATLLVM.Subprograms is
 
       end if;
 
-      --  Save the value for this subprogram and possibly set it readonly
+      --  Save the value for this subprogram
 
       Set_Value (E, LLVM_Func);
       C_Set_Entity (LLVM_Func, E);
-
-      --  If this is a function that only reads memory, declare it as
-      --  such. Note that we have to exclude procedures above due to
-      --  RM 10.2.1(18), 11.6(5), and 1.1.3(12).
-
-      if Readonly then
-         Add_Readonly_Attribute (LLVM_Func);
-      end if;
 
       --  Deal with our subprogram name being that of an elab proc
 

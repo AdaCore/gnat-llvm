@@ -186,10 +186,6 @@ extern "C" void Add_Uwtable_Attribute(Function *fn) {
   fn->setUWTableKind(UWTableKind::Default);
 }
 
-extern "C" void Add_Fn_Readonly_Attribute(Function *fn) {
-  fn->setOnlyReadsMemory();
-}
-
 extern "C" void Add_Named_Attribute(Function *fn, const char *name,
                                     const char *val, LLVMContext &Ctx) {
   fn->addFnAttr(Attribute::get(Ctx, StringRef(name, strlen(name)),

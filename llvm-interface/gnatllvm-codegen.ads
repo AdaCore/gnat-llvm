@@ -85,6 +85,9 @@ package GNATLLVM.Codegen is
    Is_RISCV64_Target : Boolean  := False;
    --  True if the target is 64-bit RISC-V
 
+   Is_AVR_Target      : Boolean := False;
+   --  True if the target is AVR
+
    Need_Unwind_Tables : Boolean := False;
    --  True if the target requires the `uwtable` attribute to be set on
    --  emitted functions (and a default unwind-table kind on the module)

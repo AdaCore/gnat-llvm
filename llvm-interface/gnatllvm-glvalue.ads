@@ -1250,6 +1250,10 @@ package GNATLLVM.GLValue is
      with Pre => Is_A_Function (V), Inline;
    --  Add the OptimizeForSize attribute to function V
 
+   procedure Add_Min_Size_Attribute (V : GL_Value)
+     with Pre => Is_A_Function (V), Inline;
+   --  Add the MinSize attribute to function V
+
    procedure Add_Opt_For_Fuzzing_Attribute (V : GL_Value)
      with Pre => Is_A_Function (V), Inline;
    --  Add the OptForFuzzing attribute to function V

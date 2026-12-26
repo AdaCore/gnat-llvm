@@ -85,7 +85,13 @@ extern "C" MDBuilder *Create_MDBuilder_In_Context(LLVMContext &Ctx) {
 }
 
 extern "C" MDNode *Create_TBAA_Root(MDBuilder *MDHelper) {
-  return MDHelper->createTBAARoot("Ada Root");
+  // The names of our type nodes contain a counter that starts at zero in each
+  // compilation, so the same name can stand for different types in different
+  // modules, and different names for the same type. Use a distinct root for
+  // each module: when modules are linked for LTO, LLVM then assumes that
+  // accesses from different modules may alias.
+
+  return MDHelper->createAnonymousTBAARoot();
 }
 
 extern "C" void Add_Cold_Attribute(Function *fn) {

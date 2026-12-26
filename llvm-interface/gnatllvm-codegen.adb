@@ -723,6 +723,9 @@ package body GNATLLVM.Codegen is
       Is_Windows_Target := Is_Windows (Normalized_Target_Triple.all);
       Is_RISCV64_Target :=
         Starts_With (Normalized_Target_Triple.all, "riscv64");
+      Is_AVR_Target :=
+        Normalized_Target_Triple.all = "avr"
+          or else Starts_With (Normalized_Target_Triple.all, "avr-");
       Need_Unwind_Tables := not Suppress_Checks;
       Force_Frame_Pointers :=
         Needs_Frame_Pointers (Normalized_Target_Triple.all);

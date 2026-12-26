@@ -621,6 +621,8 @@ package body GNATLLVM.Utils is
    ---------------------
 
    procedure Process_Pragmas (E : Entity_Id; V : GL_Value) is
+      Item : Node_Id;
+
    begin
       --  We call Get_Pragma to see if an interesting pragma is present
       --  instead of walking the loop. This is quadratic, but the number
@@ -630,6 +632,42 @@ package body GNATLLVM.Utils is
          Set_Linkage (V, External_Weak_Linkage);
       end if;
 
+      --  An entity can have more than one pragma Machine_Attribute, so we
+      --  have to look at all of them. We only support those that make a
+      --  procedure an interrupt handler on AVR. Like Clang, we ignore them
+      --  for subprograms with parameters or a result, which can't be passed
+      --  to or from a handler.
+
+      if Is_AVR_Target and then Is_Subprogram (E) then
+         Item := First_Rep_Item (E);
+
+         while Present (Item) loop
+            if Nkind (Item) = N_Pragma
+              and then Get_Pragma_Id (Item) = Pragma_Machine_Attribute
+            then
+               declare
+                  Arg  : constant Node_Id :=
+                    Next (First (Pragma_Argument_Associations (Item)));
+                  Attr : constant String  :=
+                    To_String (Strval (Expr_Value_S (Expression (Arg))));
+
+               begin
+                  if Attr not in "signal" | "interrupt" then
+                     null;
+                  elsif Ekind (E) = E_Procedure and then No (First_Formal (E))
+                  then
+                     Add_Named_Attribute (V, Attr, "");
+                  else
+                     Error_Msg_N
+                       ("??attribute ignored, interrupt handler must be a " &
+                        "procedure without parameters", Item);
+                  end if;
+               end;
+            end if;
+
+            Next_Rep_Item (Item);
+         end loop;
+      end if;
    end Process_Pragmas;
 
    -----------------

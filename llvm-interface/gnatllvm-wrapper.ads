@@ -172,6 +172,9 @@ package GNATLLVM.Wrapper is
      with Import, Convention => C,
           External_Name => "Add_Optimize_For_Size_Attribute";
 
+   procedure Add_Min_Size_Attribute (Func : Value_T)
+     with Import, Convention => C, External_Name => "Add_Min_Size_Attribute";
+
    procedure Add_Opt_For_Fuzzing_Attribute (Func : Value_T)
      with Import, Convention => C,
           External_Name => "Add_Opt_For_Fuzzing_Attribute";

@@ -309,9 +309,12 @@ package body GNATLLVM.Codegen is
            new String'(Add_Maybe_With_Comma (Features.all,
                                              "+" & Switch_Value (S, "-m")));
       elsif S = "-O" then
+            Size_Opt_Level := 0;
             Code_Opt_Level := 1;
             Code_Gen_Level := Code_Gen_Level_Less;
       elsif Starts_With (S, "-O") then
+         Size_Opt_Level := 0;
+
          case S (First + 2) is
             when '1' =>
                Code_Gen_Level := Code_Gen_Level_Less;
